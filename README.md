@@ -1,5 +1,7 @@
 # Shooter Stats
 
+[![CI](https://github.com/bohyunJeon/shooter-stats/actions/workflows/ci.yml/badge.svg)](https://github.com/bohyunJeon/shooter-stats/actions/workflows/ci.yml)
+
 가상의 슈팅 게임 매치 로그로 **플레이어 전적·시즌 랭킹**을 제공하고, **규칙 기반으로 이상 플레이를 탐지**하는 웹 서비스입니다.
 ASP.NET Core(C#) + MSSQL Stored Procedure + Next.js(SSR)로 만듭니다.
 
@@ -69,6 +71,18 @@ cd web && cp .env.local.example .env.local && pnpm install && pnpm dev
 
 관리자 API는 `X-Admin-Key` 헤더가 필요합니다. 오류는 RFC 7807 ProblemDetails로 응답하며, SP의 `THROW 504xx`는 HTTP 4xx로 바뀝니다.
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`)가 push·PR마다 세 job을 돌립니다.
+
+| job | 내용 |
+| --- | --- |
+| .NET 빌드 | Release 빌드, 경고를 오류로 처리 |
+| 웹 타입 검사·빌드 | `pnpm typecheck` + `next build` |
+| DB 마이그레이션·API 통합 검증 | SQL Server 컨테이너 → 마이그레이션 2회 적용(재실행 안전성) → 소규모 데이터 생성·탐지 → API 실행 → `scripts/smoke.sh` |
+
+`scripts/smoke.sh`는 로컬에서도 쓸 수 있습니다: `ADMIN_KEY=<Admin__ApiKey 값> ./scripts/smoke.sh`
+
 ## 이상 플레이 탐지
 
 | 규칙 | 기준 (시작값, `DetectionRule`에서 조정) | 생성기가 심는 패턴 |
@@ -96,5 +110,5 @@ cd web && cp .env.local.example .env.local && pnpm install && pnpm dev
 - [x] 4일차 코드: Next.js 전적 검색·랭킹 페이지
 - [x] 로컬에서 빌드·실행 확인 (적재 10만 매치·킬 로그 550만 건 55초)
 - [ ] 3일차: SP 통합 테스트 (xUnit + Testcontainers)
-- [ ] 4일차: GitHub Actions CI
+- [x] 4일차: GitHub Actions CI (빌드·웹 빌드·DB 통합 스모크 테스트)
 - [ ] 5일차: 성능 전후 측정, 탐지 재현율·정밀도, README 수치 정리 (여유 시 Azure 배포)
