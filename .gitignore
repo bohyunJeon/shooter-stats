@@ -13,7 +13,7 @@ web/.next/
 web/next-env.d.ts
 
 # generator output
-data/
+/data/
 
 .DS_Store
 .vs/
