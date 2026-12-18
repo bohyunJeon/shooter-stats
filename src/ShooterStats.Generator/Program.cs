@@ -5,6 +5,7 @@
 // - 적재가 끝나면 usp_RefreshSeasonStats로 시즌 전적을 증분 갱신한다. (--detect 를 주면 탐지까지 실행)
 //
 // 사용: dotnet run --project src/ShooterStats.Generator -- --players 10000 --matches 100000 --detect
+//       --insert-mode row : 성능 비교용으로 SqlBulkCopy 대신 행마다 INSERT 한다 (기본 bulk)
 // 연결 문자열: 환경 변수 ConnectionStrings__Default
 
 using System.Data;
@@ -70,14 +71,18 @@ for (var i = 0; i < opt.Matches; i++)
         matchRows += tables.Match.Rows.Count;
         participantRows += tables.Participant.Rows.Count;
         killRows += tables.Kill.Rows.Count;
-        await Db.BulkCopyAsync(conn, tables);
+        if (opt.RowInsert) await Db.RowInsertAsync(conn, tables);
+        else await Db.BulkCopyAsync(conn, tables);
         tables.Clear();
         Console.Write($"\r적재 {i + 1:N0}/{opt.Matches:N0} 매치 ({killRows / Math.Max(load.Elapsed.TotalSeconds, 0.001):N0} 킬 로그/s)   ");
     }
 }
 Console.WriteLine();
 await Db.CompleteLoadBatchAsync(conn, loadBatchId, matchRows, participantRows, killRows);
-Console.WriteLine($"적재 완료: 매치 {matchRows:N0} / 참가 {participantRows:N0} / 킬 로그 {killRows:N0} ({load.Elapsed.TotalSeconds:N1}s)");
+var loadSec = load.Elapsed.TotalSeconds;
+var allRows = matchRows + participantRows + killRows;
+Console.WriteLine($"적재 완료 [{(opt.RowInsert ? "건별 INSERT" : "SqlBulkCopy")}]: 매치 {matchRows:N0} / 참가 {participantRows:N0} / 킬 로그 {killRows:N0} " +
+                  $"({loadSec:N1}s, {allRows / Math.Max(loadSec, 0.001):N0} rows/s)");
 
 // 4) 시즌 전적 증분 갱신
 var refresh = Stopwatch.StartNew();
@@ -102,12 +107,13 @@ return 0;
 
 namespace ShooterStats.Generator
 {
-    sealed record GeneratorOptions(int Players, int Matches, int SeasonId, int Cheaters, int Seed, int ChunkSize, bool Detect, string PlantedOut)
+    sealed record GeneratorOptions(int Players, int Matches, int SeasonId, int Cheaters, int Seed, int ChunkSize, bool Detect, string PlantedOut, bool RowInsert)
     {
         public static GeneratorOptions Parse(string[] args)
         {
             int players = 10_000, matches = 100_000, season = 1, cheaters = 30, seed = 42, chunk = 2_000;
             var detect = false;
+            var rowInsert = false;
             var plantedOut = Path.Combine("data", "planted_cheaters.csv");
 
             for (var i = 0; i < args.Length; i++)
@@ -123,13 +129,21 @@ namespace ShooterStats.Generator
                     case "--chunk": chunk = int.Parse(Next()); break;
                     case "--planted-out": plantedOut = Next(); break;
                     case "--detect": detect = true; break;
+                    case "--insert-mode":
+                        rowInsert = Next() switch
+                        {
+                            "bulk" => false,
+                            "row" => true,
+                            var v => throw new ArgumentException($"--insert-mode 는 bulk 또는 row 입니다: {v}"),
+                        };
+                        break;
                     default: throw new ArgumentException($"알 수 없는 옵션: {args[i]}");
                 }
             }
 
             if (players < 10) throw new ArgumentException("--players 는 10 이상이어야 합니다 (한 매치 10명).");
             if (cheaters * 2 > players) throw new ArgumentException("--cheaters 가 너무 많습니다.");
-            return new GeneratorOptions(players, matches, season, cheaters, seed, chunk, detect, plantedOut);
+            return new GeneratorOptions(players, matches, season, cheaters, seed, chunk, detect, plantedOut, rowInsert);
         }
     }
 
@@ -444,6 +458,46 @@ namespace ShooterStats.Generator
             }
             await tx.CommitAsync();
         }
+
+        // 성능 비교용 Before: 행마다 파라미터 INSERT 한 번 (자동 커밋).
+        // 파라미터 형을 열과 맞춰 sp_executesql 실행 계획이 재사용되게 한다 (컴파일 비용은 빼고 왕복·커밋 비용만 남긴다).
+        public static async Task RowInsertAsync(SqlConnection conn, BulkTables t)
+        {
+            foreach (var table in new[] { t.Match, t.Participant, t.Kill })
+            {
+                var cols = table.Columns.Cast<DataColumn>().ToList();
+                await using var cmd = new SqlCommand(
+                    $"INSERT {table.TableName} ({string.Join(", ", cols.Select(c => c.ColumnName))}) " +
+                    $"VALUES ({string.Join(", ", cols.Select(c => "@" + c.ColumnName))})", conn);
+                foreach (var c in cols) cmd.Parameters.Add(new SqlParameter("@" + c.ColumnName, ToSqlType(c)));
+                foreach (var p in cmd.Parameters.Cast<SqlParameter>().Where(p => p.SqlDbType is SqlDbType.VarChar))
+                    p.Size = 20;   // KillEvent.Weapon VARCHAR(20)
+                foreach (var p in cmd.Parameters.Cast<SqlParameter>().Where(p => p.SqlDbType is SqlDbType.DateTime2))
+                    p.Scale = 0;   // GameMatch.StartedAt DATETIME2(0)
+                foreach (var p in cmd.Parameters.Cast<SqlParameter>().Where(p => p.SqlDbType is SqlDbType.Decimal))
+                {
+                    p.Precision = 5; p.Scale = 1;
+                }
+
+                foreach (DataRow row in table.Rows)
+                {
+                    for (var i = 0; i < cols.Count; i++) cmd.Parameters[i].Value = row[i];
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+        }
+
+        static SqlDbType ToSqlType(DataColumn c) => Type.GetTypeCode(c.DataType) switch
+        {
+            TypeCode.Int64 => SqlDbType.BigInt,
+            TypeCode.Int32 => SqlDbType.Int,
+            TypeCode.Int16 => SqlDbType.SmallInt,
+            TypeCode.Byte => SqlDbType.TinyInt,
+            TypeCode.Boolean => SqlDbType.Bit,
+            TypeCode.DateTime => SqlDbType.DateTime2,
+            TypeCode.Decimal => SqlDbType.Decimal,
+            _ => SqlDbType.VarChar,
+        };
 
         public static async Task<int> ExecScalarIntAsync(SqlConnection conn, string proc, params (string Name, object Value)[] ps)
         {

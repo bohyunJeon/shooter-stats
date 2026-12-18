@@ -12,11 +12,12 @@ ASP.NET Core(C#) + MSSQL Stored Procedure + Next.js(SSR)로 만듭니다.
 ```
 db/
   migrations/      V001 스키마 · V002 기준 데이터 · V003 집계·조회 SP · V004 탐지·검토 SP · V005 성능 인덱스
-  perf/            성능 실험용 SQL (Before 쿼리, 인덱스 제거)
+  perf/            성능 실험용 SQL (Before 쿼리, 인덱스 제거) · results.md (측정 결과)
   apply.sh         마이그레이션 적용 (여러 번 실행해도 안전)
 src/
   ShooterStats.Api/        ASP.NET Core Minimal API (EF Core: 단건 조회·CRUD / Dapper: SP 호출)
   ShooterStats.Generator/  가상 매치·킬 로그 생성 → SqlBulkCopy 적재 → 시즌 전적 증분 갱신
+  ShooterStats.Perf/       조회·집계 성능 전후 측정 도구 (지연 시간 중앙값·p95, 논리적 읽기)
 web/                       Next.js (App Router, SSR) 전적 검색·랭킹 화면
 ```
 
@@ -51,7 +52,7 @@ dotnet run --project src/ShooterStats.Api
 cd web && cp .env.local.example .env.local && pnpm install && pnpm dev
 ```
 
-생성기 옵션: `--players` `--matches` `--season` `--cheaters` `--seed` `--chunk` `--detect` `--planted-out`
+생성기 옵션: `--players` `--matches` `--season` `--cheaters` `--seed` `--chunk` `--detect` `--planted-out` `--insert-mode bulk|row`
 같은 `--seed`로 다시 돌리면 같은 플레이어가 이상 패턴으로 뽑힙니다. 심어 둔 목록은 `data/planted_cheaters.csv`에 남습니다.
 
 ## API
@@ -93,14 +94,34 @@ GitHub Actions (`.github/workflows/ci.yml`)가 push·PR마다 세 job을 돌립�
 | `LONG_RANGE_HS` | 100m 이상 헤드샷 비율 z > 3 | Aim, Spike |
 | `WIN_TRADING` | 한 상대 데스의 50% 이상을 한 명이 가져감 | Booster ↔ Feeder |
 
-## 성능 실험 (5일차에 채움)
+## 성능 실험
+
+로컬 Docker(Apple Silicon에서 Rosetta로 돌린 SQL Server 2022 Developer)에서 잰 값입니다. 절대값보다 **같은 환경에서의 전후 비율**을 봐 주세요.
+데이터: 플레이어 1만 / 매치 10.1만 / 참가 기록 101만 / 킬 로그 556만. 조회 지연 시간은 워밍업 후 반복 실행한 클라이언트 왕복 시간의 중앙값입니다.
 
 | 실험 | Before | After | 결과 |
 | --- | --- | --- | --- |
-| 대량 적재 | 건별 INSERT | SqlBulkCopy | _측정 예정_ |
-| 시즌 랭킹 | 원본 GROUP BY (`db/perf/baseline_queries.sql`) | 집계 테이블 + 인덱스 | _측정 예정_ |
-| 최근 매치 | 인덱스 없음 (`drop_perf_indexes.sql`) | 커버링 인덱스 | _측정 예정_ |
-| 집계 갱신 | `usp_RebuildSeasonStats` | `usp_RefreshSeasonStats` (증분 MERGE) | _측정 예정_ |
+| 대량 적재 (6.6만 행) | 건별 INSERT: 30.7초, 2,169 rows/s | SqlBulkCopy: 0.5초, 121,504 rows/s | **약 56배** |
+| 시즌 랭킹 1페이지 | 원본 GROUP BY: 44.9ms, 읽기 5,999 | 집계 테이블 + 정렬 인덱스: 8.2ms, 읽기 215 | **5.5배**, 읽기 96% 감소 |
+| 시즌 랭킹 100페이지 | 원본 GROUP BY: 46.0ms | 집계 테이블 + 정렬 인덱스: 20.6ms | 2.2배 (정렬 인덱스 효과 없음, 아래 참고) |
+| 최근 매치 20건 | 인덱스 없음: 6.20ms, 읽기 968 | `(PlayerId, MatchId DESC)` 커버링 인덱스: 0.31ms, 읽기 45 | **20배** |
+| 시즌 전적 갱신 (1,000매치 배치) | 전체 재계산: 241.7ms, 읽기 90,151 | 증분 MERGE: 138.8ms, 읽기 57,955 | 1.7배 |
+
+해석:
+- **대량 적재:** 건별 INSERT는 행마다 왕복과 커밋이 생깁니다. 같은 속도라면 전체 데이터(650만 행) 적재에 약 50분이 걸릴 것을 SqlBulkCopy는 54초에 끝냈습니다 (50분은 측정한 처리량으로 계산한 추정치).
+- **랭킹 뒤쪽 페이지:** `RANK()`와 `ORDER BY RankNo, PlayerId` 때문에 앞 순위 전체를 계산·정렬한 뒤 건너뜁니다. 정렬 인덱스가 1페이지에서는 도움이 되지만 100페이지에서는 차이가 없습니다. 개선 후보입니다.
+- **집계 갱신:** 이 데이터에서는 1,000매치 배치가 플레이어의 63%(6,338명)를 건드려 차이가 작습니다. 증분 비용은 배치 크기에, 전체 재계산 비용은 시즌 누적 데이터 크기에 비례하므로 시즌이 길어질수록 차이가 커집니다.
+
+다시 재기:
+```bash
+# 조회·집계 (결과는 db/perf/results.md). 집계 갱신 실험에는 두 번째 배치가 필요: 생성기를 --matches 1000 으로 한 번 더 실행
+dotnet run -c Release --project src/ShooterStats.Perf
+
+# 대량 적재: 빈 벤치 DB를 만들고 모드별로 같은 데이터를 적재
+DB_NAME=ShooterStatsBench ./db/apply.sh
+ConnectionStrings__Default="...Database=ShooterStatsBench;..." dotnet run -c Release --project src/ShooterStats.Generator -- \
+  --players 1000 --matches 1000 --insert-mode row   # 또는 bulk (모드마다 새 DB에서)
+```
 
 ## 진행 상황 (1주 계획)
 
@@ -111,4 +132,5 @@ GitHub Actions (`.github/workflows/ci.yml`)가 push·PR마다 세 job을 돌립�
 - [x] 로컬에서 빌드·실행 확인 (적재 10만 매치·킬 로그 550만 건 55초)
 - [ ] 3일차: SP 통합 테스트 (xUnit + Testcontainers)
 - [x] 4일차: GitHub Actions CI (빌드·웹 빌드·DB 통합 스모크 테스트)
-- [ ] 5일차: 성능 전후 측정, 탐지 재현율·정밀도, README 수치 정리 (여유 시 Azure 배포)
+- [x] 5일차: 성능 전후 측정, README 수치 정리
+- [ ] 탐지 재현율·정밀도 정리, 랭킹 뒤쪽 페이지 개선, (여유 시) Azure 배포

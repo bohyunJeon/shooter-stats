@@ -2,5 +2,6 @@
   <Folder Name="/src/">
     <Project Path="src/ShooterStats.Api/ShooterStats.Api.csproj" />
     <Project Path="src/ShooterStats.Generator/ShooterStats.Generator.csproj" />
+    <Project Path="src/ShooterStats.Perf/ShooterStats.Perf.csproj" />
   </Folder>
 </Solution>
