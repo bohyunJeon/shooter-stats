@@ -68,7 +68,8 @@ BEGIN
     BEGIN
         WITH r AS (
             SELECT mp.PlayerId, mp.Kills, mp.Deaths, mp.Assists,
-                   ROW_NUMBER() OVER (PARTITION BY mp.PlayerId ORDER BY mp.MatchId DESC) AS rn
+                   -- '최근'은 매치 시작 시각 기준이다. MatchId는 적재 순서라, 과거 매치를 나중에 적재(백필)하면 시간 순서와 어긋난다.
+                   ROW_NUMBER() OVER (PARTITION BY mp.PlayerId ORDER BY m.StartedAt DESC, mp.MatchId DESC) AS rn
             FROM dbo.MatchParticipant mp
             JOIN dbo.GameMatch m ON m.MatchId = mp.MatchId
             WHERE m.SeasonId = @SeasonId AND m.StartedAt <= @WindowEnd

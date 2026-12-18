@@ -12,12 +12,12 @@ ASP.NET Core(C#) + MSSQL Stored Procedure + Next.js(SSR)로 만듭니다.
 ```
 db/
   migrations/      V001 스키마 · V002 기준 데이터 · V003 집계·조회 SP · V004 탐지·검토 SP · V005 성능 인덱스 · V006 랭킹 인덱스 키 보강
-  perf/            성능 실험용 SQL (Before 쿼리, 인덱스 제거) · results.md (측정 결과)
+  perf/            성능 실험용 SQL · results.md (성능 측정 결과) · detection.md (탐지 재현율·정밀도)
   apply.sh         마이그레이션 적용 (여러 번 실행해도 안전)
 src/
   ShooterStats.Api/        ASP.NET Core Minimal API (EF Core: 단건 조회·CRUD / Dapper: SP 호출)
   ShooterStats.Generator/  가상 매치·킬 로그 생성 → SqlBulkCopy 적재 → 시즌 전적 증분 갱신
-  ShooterStats.Perf/       조회·집계 성능 전후 측정 도구 (지연 시간 중앙값·p95, 논리적 읽기)
+  ShooterStats.Perf/       성능 전후 측정 (지연 시간 중앙값·p95, 논리적 읽기) · 탐지 재현율·정밀도 평가
 web/                       Next.js (App Router, SSR) 전적 검색·랭킹 화면
 ```
 
@@ -94,6 +94,28 @@ GitHub Actions (`.github/workflows/ci.yml`)가 push·PR마다 세 job을 돌립�
 | `LONG_RANGE_HS` | 100m 이상 헤드샷 비율 z > 3 | Aim, Spike |
 | `WIN_TRADING` | 한 상대 데스의 50% 이상을 한 명이 가져감 | Booster ↔ Feeder |
 
+### 탐지 검증 (재현율·정밀도)
+
+생성기가 심어 둔 이상 플레이어 목록(`data/planted_cheaters.csv`)을 정답으로 잰 값입니다. 플레이어 1만 명 중 Aim 15, Spike 9, Booster 6명(+ 짝인 Feeder 6명)을 심었습니다.
+재현율은 규칙이 노리는 유형 중 잡힌 비율, 정밀도는 규칙이 잡은 플레이어 중 실제로 심어 둔 플레이어의 비율입니다. 전체 결과와 임계값별 표는 [`db/perf/detection.md`](db/perf/detection.md)에 있습니다.
+
+| 규칙 | 노리는 유형 | 정밀도 | 재현율 |
+| --- | --- | ---: | ---: |
+| `HS_RATIO_OUTLIER` (z > 3) | Aim | 62% (24명 중 15) | 15/15 |
+| `ACCURACY_OUTLIER` (z > 3) | Aim | 65% (23명 중 15) | 15/15 |
+| `LONG_RANGE_HS` (z > 3) | Aim, Spike | 39% (41명 중 16) | 16/24 |
+| `KDA_SPIKE` (× 2) | Spike | 33% (12명 중 4) | 4/9 |
+| `WIN_TRADING` (50%) | Booster | 100% (6명 중 6) | 6/6 |
+| **규칙 하나라도 걸린 플레이어** | Aim, Spike, Booster | **35%** (75명 중 26) | **26/30 (87%)** |
+
+해석:
+- **탐지는 처벌이 아니라 검토 대상 선별**이라 재현율을 우선했습니다. 1만 명 중 75명만 검토하면 심어 둔 30명 중 26명을 찾습니다.
+- **z-score 규칙의 오탐은 정규분포에서 예상되는 수준**입니다(1만 명에서 3σ를 넘는 정상 플레이어가 우연히 십 명 안팎 나온다). 임계값을 3.5로 올리면 헤드샷 규칙은 재현율 100%를 유지하면서 정밀도가 62% → 94%가 됩니다. 다만 생성기 분포에 맞춘 값이라 실제 데이터에서는 다시 정해야 하므로 시작값은 3으로 두었습니다.
+- **KDA_SPIKE가 가장 약합니다.** 시즌 막판 10%에만 실력이 오르는 Spike는 KDA가 2~2.5배 정도만 올라, 기준을 1.5배로 낮추면 9명 중 8명을 잡지만 오탐이 169명으로 늘어납니다. 비율 하나보다 "평소 대비 표준편차" 같은 개인별 기준이 필요한 규칙입니다.
+- **고친 버그:** KDA_SPIKE가 "최근 10경기"를 MatchId 순서로 골라, 과거 시각의 매치를 나중에 적재(백필)하면 최근이 아닌 경기를 보고 있었습니다. 매치 시작 시각 순서로 바꿔 재현율이 2/9 → 4/9가 됐습니다.
+
+다시 재기: `dotnet run -c Release --project src/ShooterStats.Perf -- detection` (트랜잭션 안에서 실행하고 롤백하므로 데이터는 바뀌지 않습니다)
+
 ## 성능 실험
 
 로컬 Docker(Apple Silicon에서 Rosetta로 돌린 SQL Server 2022 Developer)에서 잰 값입니다. 절대값보다 **같은 환경에서의 전후 비율**을 봐 주세요.
@@ -136,4 +158,5 @@ ConnectionStrings__Default="...Database=ShooterStatsBench;..." dotnet run -c Rel
 - [x] 4일차: GitHub Actions CI (빌드·웹 빌드·DB 통합 스모크 테스트)
 - [x] 5일차: 성능 전후 측정, README 수치 정리
 - [x] 랭킹 뒤쪽 페이지 개선 (전체 행 Sort 제거, 100페이지 20.6 → 4.7ms)
-- [ ] 탐지 재현율·정밀도 정리, (여유 시) Azure 배포
+- [x] 탐지 재현율·정밀도 정리 (전체 재현율 87%, 정밀도 35%)
+- [ ] (여유 시) Azure 배포

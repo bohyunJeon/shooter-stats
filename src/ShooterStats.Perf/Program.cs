@@ -5,6 +5,8 @@
 // - 집계 갱신 실험은 트랜잭션 안에서 실행하고 롤백해 데이터를 바꾸지 않는다.
 //
 // 사용: dotnet run -c Release --project src/ShooterStats.Perf -- [--out db/perf/results.md]
+//       dotnet run -c Release --project src/ShooterStats.Perf -- detection [--planted data/planted_cheaters.csv] [--out db/perf/detection.md]
+//       (탐지 재현율·정밀도. DetectionEval.cs 참고)
 // 연결 문자열: 환경 변수 ConnectionStrings__Default
 // 집계 갱신 실험에는 두 번째 적재 배치가 필요하다 (생성기를 --matches 1000 정도로 한 번 더 실행).
 
@@ -13,8 +15,11 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
+using ShooterStats.Perf;
 
-var outPath = args.Length == 2 && args[0] == "--out" ? args[1] : Path.Combine("db", "perf", "results.md");
+var detectionMode = args.FirstOrDefault() == "detection";
+string? Opt(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
+var outPath = Opt("--out") ?? Path.Combine("db", "perf", detectionMode ? "detection.md" : "results.md");
 var connStr = Environment.GetEnvironmentVariable("ConnectionStrings__Default");
 if (string.IsNullOrWhiteSpace(connStr))
 {
@@ -24,6 +29,9 @@ if (string.IsNullOrWhiteSpace(connStr))
 
 await using var conn = new SqlConnection(connStr);
 await conn.OpenAsync();
+
+if (detectionMode)
+    return await DetectionEval.RunAsync(conn, Opt("--planted") ?? Path.Combine("data", "planted_cheaters.csv"), outPath);
 var bench = new Bench(conn);
 var report = new StringBuilder();
 
