@@ -1,0 +1,22 @@
+# secrets
+.env
+web/.env.local
+
+# .NET
+bin/
+obj/
+*.user
+
+# Node / Next.js
+web/node_modules/
+web/.next/
+web/next-env.d.ts
+
+# generator output
+data/
+
+.DS_Store
+.vs/
+.idea/
+*.tsbuildinfo
+next-env.d.ts

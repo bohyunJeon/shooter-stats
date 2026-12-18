@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ShooterStats.Api/ShooterStats.Api.csproj" />
+    <Project Path="src/ShooterStats.Generator/ShooterStats.Generator.csproj" />
+  </Folder>
+</Solution>
