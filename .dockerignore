@@ -1,0 +1,9 @@
+.git
+.github
+.env
+data
+**/bin
+**/obj
+**/node_modules
+**/.next
+web/tsconfig.tsbuildinfo

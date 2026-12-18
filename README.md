@@ -13,7 +13,9 @@ ASP.NET Core(C#) + MSSQL Stored Procedure + Next.js(SSR)로 만듭니다.
 db/
   migrations/      V001 스키마 · V002 기준 데이터 · V003 집계·조회 SP · V004 탐지·검토 SP · V005 성능 인덱스 · V006 랭킹 인덱스 키 보강
   perf/            성능 실험용 SQL · results.md (성능 측정 결과) · detection.md (탐지 재현율·정밀도)
-  apply.sh         마이그레이션 적용 (여러 번 실행해도 안전)
+  migrate.sh       마이그레이션 적용 (compose의 migrate 서비스가 실행, 여러 번 실행해도 안전)
+  apply.sh         로컬에서 마이그레이션 다시 적용 (migrate 서비스 호출)
+docker/                    API·생성기(.NET), 웹(Next.js standalone) Dockerfile
 src/
   ShooterStats.Api/        ASP.NET Core Minimal API (EF Core: 단건 조회·CRUD / Dapper: SP 호출)
   ShooterStats.Generator/  가상 매치·킬 로그 생성 → SqlBulkCopy 적재 → 시즌 전적 증분 갱신
@@ -26,33 +28,38 @@ web/                       Next.js (App Router, SSR) 전적 검색·랭킹 화�
 | 조회 | 브라우저 → Next.js(SSR) → `/api/v1` → MSSQL |
 | 적재 | 생성기 → SqlBulkCopy → `usp_RefreshSeasonStats` → (`--detect`) `usp_DetectSuspiciousPlayers` |
 
-## 준비물
-
-- .NET SDK 11 (프로젝트 대상: net11.0)
-- Docker Desktop — Apple Silicon이면 Settings → General → **Use Rosetta for x86_64/amd64 emulation** 을 켜 주세요 (SQL Server 이미지는 amd64 전용).
-- Node.js + pnpm
-
 ## 실행
 
+준비물은 Docker Desktop 하나입니다. Apple Silicon이면 Settings → General → **Use Rosetta for x86_64/amd64 emulation** 을 켜 주세요 (SQL Server 이미지는 amd64 전용).
+
 ```bash
-# 1) DB
-cp .env.example .env            # 비밀번호를 바꾸고 싶으면 .env 수정
-docker compose up -d            # SQL Server 2022 (Developer)
-./db/apply.sh                   # 스키마·SP 적용
-
-# 2) 데이터 생성·적재 (플레이어 1만 / 매치 10만 / 이상 플레이어 30명, 탐지까지)
-export ConnectionStrings__Default="Server=localhost,1433;Database=ShooterStats;User Id=sa;Password=<.env의 비밀번호>;TrustServerCertificate=True"
-dotnet run --project src/ShooterStats.Generator -- --players 10000 --matches 100000 --cheaters 30 --detect
-
-# 3) API (http://localhost:5080, OpenAPI: /openapi/v1.json)
-export Admin__ApiKey="<아무 긴 문자열>"
-dotnet run --project src/ShooterStats.Api
-
-# 4) 웹 (http://localhost:3000)
-cd web && cp .env.local.example .env.local && pnpm install && pnpm dev
+cp .env.example .env            # 비밀번호·관리자 키를 바꾸고 싶으면 .env 수정
+docker compose up --build
 ```
 
-생성기 옵션: `--players` `--matches` `--season` `--cheaters` `--seed` `--chunk` `--detect` `--planted-out` `--insert-mode bulk|row`
+순서대로 뜹니다: SQL Server → 마이그레이션(`migrate`) → 샘플 데이터 생성·적재·탐지(`seed`, 플레이어 1만 / 매치 10만, 처음 한 번만) → API(http://localhost:5080) → 웹(http://localhost:3000).
+다시 `up` 해도 마이그레이션은 재실행에 안전하고, 시즌에 매치가 이미 있으면 데이터 생성은 건너뜁니다. 데이터 규모는 `.env`의 `SEED_PLAYERS` / `SEED_MATCHES` / `SEED_CHEATERS`로 바꿉니다.
+
+| 주소 | 내용 |
+| --- | --- |
+| http://localhost:3000 | 전적 검색·랭킹 화면 |
+| http://localhost:5080/openapi/v1.json | API 명세 (OpenAPI) |
+| http://localhost:5080/health | 헬스 체크 (DB 연결 확인) |
+
+### 개발 모드 (코드 수정하며 실행)
+
+.NET SDK 11, Node.js + pnpm이 필요합니다.
+
+```bash
+docker compose up -d db && ./db/apply.sh      # DB와 스키마만
+
+export ConnectionStrings__Default="Server=localhost,1433;Database=ShooterStats;User Id=sa;Password=<.env의 비밀번호>;TrustServerCertificate=True"
+dotnet run --project src/ShooterStats.Generator -- --players 10000 --matches 100000 --cheaters 30 --detect
+Admin__ApiKey="<아무 긴 문자열>" dotnet run --project src/ShooterStats.Api     # http://localhost:5080
+cd web && cp .env.local.example .env.local && pnpm install && pnpm dev     # http://localhost:3000
+```
+
+생성기 옵션: `--players` `--matches` `--season` `--cheaters` `--seed` `--chunk` `--detect` `--planted-out` `--insert-mode bulk|row` `--skip-if-loaded`
 같은 `--seed`로 다시 돌리면 같은 플레이어가 이상 패턴으로 뽑힙니다. 심어 둔 목록은 `data/planted_cheaters.csv`에 남습니다.
 
 ## API
@@ -72,6 +79,8 @@ cd web && cp .env.local.example .env.local && pnpm install && pnpm dev
 
 관리자 API는 `X-Admin-Key` 헤더가 필요합니다. 오류는 RFC 7807 ProblemDetails로 응답하며, SP의 `THROW 504xx`는 HTTP 4xx로 바뀝니다.
 
+"최근 매치"(요약의 최근 매치, 매치 기록 커서 페이징)는 `MatchId` 역순입니다. 매치는 끝난 순서대로 적재된다고 보고 `MatchId`를 시간 순서로 씁니다. 그래서 `(PlayerId, MatchId DESC)` 인덱스 하나로 정렬 없이 읽습니다. 과거 매치를 나중에 몰아 넣는(백필) 경우에는 순서가 어긋나므로, 그때는 `StartedAt` 기준 인덱스로 바꿔야 합니다. 탐지 규칙 `KDA_SPIKE`는 백필 데이터에서도 맞아야 해서 `StartedAt` 순서를 씁니다.
+
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`)가 push·PR마다 세 job을 돌립니다.
@@ -80,7 +89,9 @@ GitHub Actions (`.github/workflows/ci.yml`)가 push·PR마다 세 job을 돌립�
 | --- | --- |
 | .NET 빌드 | Release 빌드, 경고를 오류로 처리 |
 | 웹 타입 검사·빌드 | `pnpm typecheck` + `next build` |
-| DB 마이그레이션·API 통합 검증 | SQL Server 컨테이너 → 마이그레이션 2회 적용(재실행 안전성) → 소규모 데이터 생성·탐지 → API 실행 → `scripts/smoke.sh` |
+| docker compose 통합 검증 | README의 `docker compose up --build`를 소규모 데이터로 그대로 실행 → 마이그레이션 재적용·데이터 생성 건너뜀 확인 → `scripts/smoke.sh`(API 33개 확인) → 웹 페이지 응답 |
+
+SP는 xUnit 단위 테스트 대신 이 통합 검증으로 확인합니다. 실제 SQL Server에 마이그레이션과 데이터를 올린 뒤, SP를 부르는 API의 응답·상태 코드(400/401/404/409/412)와 탐지 재실행 시 중복이 쌓이지 않는지를 봅니다.
 
 `scripts/smoke.sh`는 로컬에서도 쓸 수 있습니다: `ADMIN_KEY=<Admin__ApiKey 값> ./scripts/smoke.sh`
 
@@ -154,7 +165,8 @@ ConnectionStrings__Default="...Database=ShooterStatsBench;..." dotnet run -c Rel
 - [x] 3일차 코드: 탐지 SP·규칙, 탐지 검토 API
 - [x] 4일차 코드: Next.js 전적 검색·랭킹 페이지
 - [x] 로컬에서 빌드·실행 확인 (적재 10만 매치·킬 로그 550만 건 55초)
-- [ ] 3일차: SP 통합 테스트 (xUnit + Testcontainers)
+- [x] 3일차: SP 검증 — xUnit + Testcontainers 대신 compose 통합 스모크 테스트로 대체
+- [x] `docker compose up --build` 한 번으로 DB·마이그레이션·데이터·API·웹 실행
 - [x] 4일차: GitHub Actions CI (빌드·웹 빌드·DB 통합 스모크 테스트)
 - [x] 5일차: 성능 전후 측정, README 수치 정리
 - [x] 랭킹 뒤쪽 페이지 개선 (전체 행 Sort 제거, 100페이지 20.6 → 4.7ms)

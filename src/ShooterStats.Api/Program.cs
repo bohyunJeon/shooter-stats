@@ -24,6 +24,24 @@ app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.MapOpenApi();   // GET /openapi/v1.json
 
+// 헬스 체크: DB에 SELECT 1 이 되면 200, 아니면 503. 컨테이너·App Service 상태 확인용
+app.MapGet("/health", async (SqlConnectionFactory db, CancellationToken ct) =>
+{
+    try
+    {
+        await using var conn = db.Create();
+        await conn.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1";
+        await cmd.ExecuteScalarAsync(ct);
+        return Results.Ok(new { status = "ok" });
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        return Results.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).ExcludeFromDescription();
+
 var api = app.MapGroup("/api/v1");
 PublicEndpoints.Map(api);
 

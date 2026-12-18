@@ -1,3 +1,5 @@
+# docker compose up --build  →  DB 시작 → 마이그레이션 → 샘플 데이터 → API(:5080) → 웹(:3000)
+# DB만 쓸 때: docker compose up -d db
 services:
   db:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -19,6 +21,70 @@ services:
       timeout: 5s
       retries: 12
       start_period: 20s
+
+  # 1) 마이그레이션: db 이미지에 든 sqlcmd 로 db/migrations/*.sql 을 순서대로 적용하고 끝난다
+  migrate:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    entrypoint: ["bash", "/db/migrate.sh"]
+    environment:
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+    volumes:
+      - ./db:/db:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # 2) 샘플 데이터 생성·적재·탐지. 시즌에 매치가 이미 있으면 건너뛴다(--skip-if-loaded)
+  seed:
+    build:
+      context: .
+      dockerfile: docker/dotnet.Dockerfile
+      target: generator
+    command:
+      - --players
+      - "${SEED_PLAYERS:-10000}"
+      - --matches
+      - "${SEED_MATCHES:-100000}"
+      - --cheaters
+      - "${SEED_CHEATERS:-30}"
+      - --detect
+      - --skip-if-loaded
+    environment:
+      ConnectionStrings__Default: Server=db,1433;Database=ShooterStats;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/dotnet.Dockerfile
+      target: api
+    environment:
+      ConnectionStrings__Default: Server=db,1433;Database=ShooterStats;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True
+      # 비워 두면 관리자 API는 503을 돌려준다
+      Admin__ApiKey: ${ADMIN_API_KEY:-}
+    ports:
+      - "5080:8080"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: web
+      dockerfile: ../docker/web.Dockerfile
+    environment:
+      API_BASE_URL: http://api:8080/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
 
 volumes:
   mssql-data:

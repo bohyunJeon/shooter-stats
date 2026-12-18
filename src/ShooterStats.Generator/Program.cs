@@ -6,6 +6,7 @@
 //
 // 사용: dotnet run --project src/ShooterStats.Generator -- --players 10000 --matches 100000 --detect
 //       --insert-mode row : 성능 비교용으로 SqlBulkCopy 대신 행마다 INSERT 한다 (기본 bulk)
+//       --skip-if-loaded  : 시즌에 매치가 이미 있으면 아무것도 하지 않는다 (docker compose up 을 다시 해도 데이터가 두 번 쌓이지 않게)
 // 연결 문자열: 환경 변수 ConnectionStrings__Default
 
 using System.Data;
@@ -28,6 +29,18 @@ await using var conn = new SqlConnection(connStr);
 await conn.OpenAsync();
 
 var (seasonStart, seasonEnd) = await Db.GetSeasonRangeAsync(conn, opt.SeasonId);
+
+if (opt.SkipIfLoaded)
+{
+    await using var cnt = new SqlCommand("SELECT COUNT_BIG(*) FROM dbo.GameMatch WHERE SeasonId = @s", conn);
+    cnt.Parameters.AddWithValue("@s", opt.SeasonId);
+    var existing = (long)(await cnt.ExecuteScalarAsync())!;
+    if (existing > 0)
+    {
+        Console.WriteLine($"시즌 {opt.SeasonId}에 매치 {existing:N0}건이 이미 있어 생성을 건너뜁니다 (--skip-if-loaded).");
+        return 0;
+    }
+}
 
 // 1) 플레이어: 비어 있으면 만들고, 있으면 그대로 쓴다.
 var playerIds = await Db.GetPlayerIdsAsync(conn);
@@ -107,13 +120,14 @@ return 0;
 
 namespace ShooterStats.Generator
 {
-    sealed record GeneratorOptions(int Players, int Matches, int SeasonId, int Cheaters, int Seed, int ChunkSize, bool Detect, string PlantedOut, bool RowInsert)
+    sealed record GeneratorOptions(int Players, int Matches, int SeasonId, int Cheaters, int Seed, int ChunkSize, bool Detect, string PlantedOut, bool RowInsert, bool SkipIfLoaded)
     {
         public static GeneratorOptions Parse(string[] args)
         {
             int players = 10_000, matches = 100_000, season = 1, cheaters = 30, seed = 42, chunk = 2_000;
             var detect = false;
             var rowInsert = false;
+            var skipIfLoaded = false;
             var plantedOut = Path.Combine("data", "planted_cheaters.csv");
 
             for (var i = 0; i < args.Length; i++)
@@ -129,6 +143,7 @@ namespace ShooterStats.Generator
                     case "--chunk": chunk = int.Parse(Next()); break;
                     case "--planted-out": plantedOut = Next(); break;
                     case "--detect": detect = true; break;
+                    case "--skip-if-loaded": skipIfLoaded = true; break;
                     case "--insert-mode":
                         rowInsert = Next() switch
                         {
@@ -143,7 +158,7 @@ namespace ShooterStats.Generator
 
             if (players < 10) throw new ArgumentException("--players 는 10 이상이어야 합니다 (한 매치 10명).");
             if (cheaters * 2 > players) throw new ArgumentException("--cheaters 가 너무 많습니다.");
-            return new GeneratorOptions(players, matches, season, cheaters, seed, chunk, detect, plantedOut, rowInsert);
+            return new GeneratorOptions(players, matches, season, cheaters, seed, chunk, detect, plantedOut, rowInsert, skipIfLoaded);
         }
     }
 

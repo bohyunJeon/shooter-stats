@@ -48,62 +48,42 @@ jobs:
       - run: pnpm build
 
   db-integration:
-    name: DB 마이그레이션·API 통합 검증
+    name: docker compose 통합 검증 (DB·마이그레이션·데이터·API·웹)
     runs-on: ubuntu-latest
     env:
       # CI 전용 일회성 컨테이너 값. 실제 비밀번호가 아니다.
       MSSQL_SA_PASSWORD: Ci_Only_Pa55word!
-      ADMIN_KEY: ci-only-admin-key
+      ADMIN_API_KEY: ci-only-admin-key
+      ADMIN_KEY: ci-only-admin-key   # smoke.sh 가 읽는 이름
+      SEED_PLAYERS: "500"
+      SEED_MATCHES: "5000"
+      SEED_CHEATERS: "10"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 11.0.x
 
-      - name: SQL Server 시작
+      - name: docker compose up (README의 실행 방법 그대로)
         run: |
-          docker compose up -d
-          for i in $(seq 1 30); do
-            status=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q db)")
-            echo "db: $status"
-            [ "$status" = healthy ] && exit 0
+          docker compose up -d --build
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://localhost:5080/health && exit 0
             sleep 5
           done
-          docker compose logs db
           exit 1
 
-      - name: 마이그레이션 적용 (두 번 실행해 재실행 안전성 확인)
+      - name: 다시 실행해도 안전한지 (마이그레이션 재적용, 데이터 생성 건너뜀)
         run: |
           ./db/apply.sh
-          ./db/apply.sh
-
-      - name: 빌드
-        run: dotnet build ShooterStats.slnx -c Release
-
-      - name: 데이터 생성·적재·탐지
-        env:
-          ConnectionStrings__Default: Server=localhost,1433;Database=ShooterStats;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True
-        run: dotnet run -c Release --no-build --project src/ShooterStats.Generator -- --players 500 --matches 5000 --cheaters 10 --detect
-
-      - name: API 시작
-        env:
-          ConnectionStrings__Default: Server=localhost,1433;Database=ShooterStats;User Id=sa;Password=${{ env.MSSQL_SA_PASSWORD }};TrustServerCertificate=True
-          Admin__ApiKey: ${{ env.ADMIN_KEY }}
-          ASPNETCORE_URLS: http://localhost:5080
-        run: |
-          nohup dotnet src/ShooterStats.Api/bin/Release/net11.0/ShooterStats.Api.dll > api.log 2>&1 &
-          for i in $(seq 1 30); do
-            curl -sf -o /dev/null http://localhost:5080/openapi/v1.json && exit 0
-            sleep 2
-          done
-          cat api.log
-          exit 1
+          docker compose run --rm seed | tee seed-rerun.log
+          grep -q "건너뜁니다" seed-rerun.log
 
       - name: API 스모크 테스트
         run: ./scripts/smoke.sh http://localhost:5080/api/v1
 
+      - name: 웹 페이지
+        run: |
+          curl -sf -o /dev/null http://localhost:3000/
+          curl -sf http://localhost:3000/ranking | grep -q '<table'
+
       - name: 실패 시 로그
         if: failure()
-        run: |
-          cat api.log || true
-          docker compose logs db | tail -100
+        run: docker compose logs --tail 200
