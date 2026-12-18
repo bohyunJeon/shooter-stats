@@ -9,7 +9,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MatchParticipant_Playe
         ON dbo.MatchParticipant (PlayerId, MatchId DESC)
         INCLUDE (Team, Kills, Deaths, Assists, Headshots, ShotsFired, ShotsHit, DamageDealt, IsWin);
 
--- 시즌 랭킹: 계산 열 RankPoint로 정렬된 순서대로 읽는다.
+-- 시즌 랭킹: 계산 열 RankPoint로 정렬된 순서대로 읽는다. (V006에서 키에 PlayerId를 추가해 다시 만든다)
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_PlayerSeasonStat_Rank')
     CREATE INDEX IX_PlayerSeasonStat_Rank
         ON dbo.PlayerSeasonStat (SeasonId, RankPoint DESC)

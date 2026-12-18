@@ -124,11 +124,19 @@ BEGIN
     FROM dbo.PlayerSeasonStat
     WHERE SeasonId = @SeasonId;
 
+    -- RANK()와 페이지 정렬을 모두 인덱스 IX_PlayerSeasonStat_Rank (SeasonId, RankPoint DESC, PlayerId) 순서에 맞춘다.
+    -- RankNo는 RankPoint에 따라 단조 증가하므로 (RankPoint DESC, PlayerId) 정렬은 (RankNo, PlayerId) 정렬과 같다.
+    -- 이렇게 하면 전체 행 Sort 없이 인덱스를 순서대로 읽다가 OFFSET만큼 건너뛰고, Player 조인은 페이지 행에만 한다.
     WITH ranked AS (
         SELECT s.PlayerId, s.Matches, s.Wins, s.Kills, s.Deaths, s.Assists, s.Headshots, s.RankPoint,
                RANK() OVER (ORDER BY s.RankPoint DESC) AS RankNo
         FROM dbo.PlayerSeasonStat s
         WHERE s.SeasonId = @SeasonId
+    ), page AS (
+        SELECT *
+        FROM ranked
+        ORDER BY RankPoint DESC, PlayerId
+        OFFSET (@Page - 1) * @Size ROWS FETCH NEXT @Size ROWS ONLY
     )
     SELECT CAST(r.RankNo AS INT) AS RankNo,
            r.PlayerId,
@@ -142,10 +150,9 @@ BEGIN
            CAST(CAST(r.Wins AS DECIMAL(18,4)) / NULLIF(r.Matches, 0) AS DECIMAL(5,4))               AS WinRate,
            CAST(CAST(r.Kills + r.Assists AS DECIMAL(18,4)) / NULLIF(r.Deaths, 0) AS DECIMAL(9,2))   AS Kda,
            CAST(CAST(r.Headshots AS DECIMAL(18,4)) / NULLIF(r.Kills, 0) AS DECIMAL(5,4))            AS HeadshotRate
-    FROM ranked r
+    FROM page r
     JOIN dbo.Player p ON p.PlayerId = r.PlayerId
-    ORDER BY r.RankNo, r.PlayerId
-    OFFSET (@Page - 1) * @Size ROWS FETCH NEXT @Size ROWS ONLY;
+    ORDER BY r.RankPoint DESC, r.PlayerId;
 END;
 GO
 
