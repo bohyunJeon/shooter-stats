@@ -7,6 +7,8 @@ ASP.NET Core(C#) + MSSQL Stored Procedure + Next.js(SSR)로 만듭니다.
 
 > 실제 게임과 무관한 가상 데이터입니다. 모든 데이터는 `ShooterStats.Generator`가 만듭니다.
 
+> **학습용 프로젝트입니다.** ASP.NET Core·MSSQL Stored Procedure를 익히기 위해 만들었고, 구현은 AI 코딩 도구(Claude Code)를 활용했습니다. 동작은 직접 실행·측정·동시성 실험으로 확인했습니다. 운영 서비스가 아닙니다.
+
 | 시즌 랭킹 | 플레이어 전적 |
 | --- | --- |
 | ![시즌 랭킹: 1만 명 중 순위·포인트·승률·KDA·헤드샷 비율](docs/images/ranking.png) | ![플레이어 전적: 시즌 요약, 무기별 기록, 최근 매치](docs/images/player.png) |
