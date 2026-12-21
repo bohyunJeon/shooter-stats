@@ -7,6 +7,12 @@ ASP.NET Core(C#) + MSSQL Stored Procedure + Next.js(SSR)로 만듭니다.
 
 > 실제 게임과 무관한 가상 데이터입니다. 모든 데이터는 `ShooterStats.Generator`가 만듭니다.
 
+| 시즌 랭킹 | 플레이어 전적 |
+| --- | --- |
+| ![시즌 랭킹: 1만 명 중 순위·포인트·승률·KDA·헤드샷 비율](docs/images/ranking.png) | ![플레이어 전적: 시즌 요약, 무기별 기록, 최근 매치](docs/images/player.png) |
+
+`docker compose up --build`로 만든 샘플 데이터(플레이어 1만 / 매치 10만) 화면입니다. 랭킹 상위권에는 생성기가 심어 둔 이상 플레이어(헤드샷 60%대)가 섞여 있고, 이들을 찾는 것이 [이상 플레이 탐지](#이상-플레이-탐지)입니다.
+
 ## 구조
 
 ```
@@ -16,6 +22,7 @@ db/
   migrate.sh       마이그레이션 적용 (compose의 migrate 서비스가 실행, 여러 번 실행해도 안전)
   apply.sh         로컬에서 마이그레이션 다시 적용 (migrate 서비스 호출)
 docker/                    API·생성기(.NET), 웹(Next.js standalone) Dockerfile
+docs/images/               README 화면 캡처
 src/
   ShooterStats.Api/        ASP.NET Core Minimal API (EF Core: 단건 조회·CRUD / Dapper: SP 호출)
   ShooterStats.Generator/  가상 매치·킬 로그 생성 → SqlBulkCopy 적재 → 시즌 전적 증분 갱신
